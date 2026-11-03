@@ -49,6 +49,7 @@ export {
   createProgressOutboxItem,
   enqueueProgressOutboxItem,
   listProgressOutbox,
+  readProgressOutboxItem,
   removeProgressOutboxItem,
   requestProgressOutboxFlush,
   subscribeProgressOutbox,
@@ -79,3 +80,4 @@ export {
 } from './model/ProgressContext'
 export { updateProgress } from './api/updateProgress'
 export { deleteProgress } from './api/deleteProgress'
+export { deleteProgressByClientId } from './api/deleteProgressByClientId'
