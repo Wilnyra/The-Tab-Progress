@@ -19,6 +19,7 @@ export type ToastOptions = {
   variant?: ToastVariant
   action?: ToastAction
   duration?: number
+  queue?: boolean
   onDismiss?: (reason: ToastDismissReason) => void
 }
 

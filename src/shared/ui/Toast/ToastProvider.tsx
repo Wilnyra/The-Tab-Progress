@@ -64,17 +64,16 @@ export const ToastProvider = ({
   const [toast, setToast] = useState<ActiveToast | null>(null)
   const [isPaused, setIsPaused] = useState(false)
   const currentRef = useRef<ActiveToast | null>(null)
+  const pendingRef = useRef<ToastOptions | null>(null)
   const nextIdRef = useRef(0)
 
-  const dismiss = useCallback((reason: ToastDismissReason): void => {
-    const current = currentRef.current
-    if (!current) return
-    currentRef.current = null
-    setToast(null)
-    current.onDismiss?.(reason)
+  const dropPending = useCallback((reason: ToastDismissReason): void => {
+    const pending = pendingRef.current
+    pendingRef.current = null
+    pending?.onDismiss?.(reason)
   }, [])
 
-  const showToast = useCallback((options: ToastOptions): void => {
+  const present = useCallback((options: ToastOptions): void => {
     const previous = currentRef.current
     nextIdRef.current += 1
     const next: ActiveToast = { ...options, id: nextIdRef.current }
@@ -83,6 +82,34 @@ export const ToastProvider = ({
     setIsPaused(false)
     previous?.onDismiss?.('replaced')
   }, [])
+
+  const dismiss = useCallback(
+    (reason: ToastDismissReason): void => {
+      if (reason !== 'timeout') dropPending(reason)
+      const current = currentRef.current
+      if (!current) return
+      currentRef.current = null
+      setToast(null)
+      current.onDismiss?.(reason)
+      const pending = pendingRef.current
+      if (reason !== 'timeout' || !pending || currentRef.current) return
+      pendingRef.current = null
+      present(pending)
+    },
+    [dropPending, present],
+  )
+
+  const showToast = useCallback(
+    (options: ToastOptions): void => {
+      if (options.queue) dropPending('replaced')
+      if (options.queue && currentRef.current?.action) {
+        pendingRef.current = options
+        return
+      }
+      present(options)
+    },
+    [dropPending, present],
+  )
 
   const handleAction = useCallback((): void => {
     const action = currentRef.current?.action

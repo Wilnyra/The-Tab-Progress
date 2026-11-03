@@ -1,7 +1,8 @@
-import { useContext, useEffect, useRef } from 'react'
+import { useCallback, useContext, useEffect, useRef } from 'react'
 import {
   claimProgressOutboxFlushResult,
   clearFrozenTotals,
+  deleteProgressByClientId,
   flushProgressOutbox,
   formatSessionDuration,
   getProgressOutboxNextDueDelay,
@@ -9,6 +10,8 @@ import {
   markProgressOutboxOffline,
   OUTBOX_BACKOFF_BASE_MS,
   progressContext,
+  readProgressOutboxItem,
+  removeProgressOutboxItem,
   subscribeProgressOutbox,
   subscribeProgressOutboxFlushRequest,
   type FlushProgressOutboxResult,
@@ -49,9 +52,14 @@ const describeSynced = (
     : `Synced ${duration} session`
 }
 
+type ToastAction = NonNullable<ToastOptions['action']>
+
+type UndoFactory = (item: ProgressOutboxItem) => ToastAction | undefined
+
 const pickToast = (
   result: FlushProgressOutboxResult,
   immediateIds: ReadonlySet<string>,
+  createUndo: UndoFactory,
 ): ToastOptions | null => {
   const isImmediate = (item: ProgressOutboxItem): boolean =>
     immediateIds.has(item.clientId)
@@ -64,13 +72,23 @@ const pickToast = (
     }
   }
   const [deferred] = result.deferred
-  if (deferred && result.deferred.some(isImmediate)) {
+  const deferredImmediate = result.deferred.filter(isImmediate)
+  if (deferred && deferredImmediate.length > 0) {
+    const [only] = deferredImmediate
     return {
       message: isOfflineError(deferred) ? OFFLINE_MESSAGE : RETRY_MESSAGE,
+      action:
+        deferredImmediate.length === 1 && only ? createUndo(only) : undefined,
     }
   }
   if (result.synced.length > 0) {
-    return { message: describeSynced(result.synced, immediateIds) }
+    const [first] = result.synced
+    const isSingleImmediate =
+      result.synced.length === 1 && first !== undefined && isImmediate(first)
+    return {
+      message: describeSynced(result.synced, immediateIds),
+      action: isSingleImmediate ? createUndo(first) : undefined,
+    }
   }
   return null
 }
@@ -86,6 +104,62 @@ export const useProgressOutboxSync = (): void => {
   const { setProgressReload } = useContext(progressContext)
   const { showToast } = useToast()
   const immediateIdsRef = useRef<Set<string>>(new Set())
+  const undoingIdsRef = useRef<Set<string>>(new Set())
+  const undoneIdsRef = useRef<Set<string>>(new Set())
+
+  const undoManualEntry = useCallback(
+    async (item: ProgressOutboxItem): Promise<void> => {
+      const undoing = undoingIdsRef.current
+      if (undoing.has(item.clientId)) return
+      undoing.add(item.clientId)
+      undoneIdsRef.current.add(item.clientId)
+      try {
+        const wasQueued =
+          readProgressOutboxItem(item.userId, item.clientId) !== null
+        if (wasQueued) {
+          removeProgressOutboxItem(item.userId, item.clientId)
+          if (navigator.onLine === false) {
+            showToast({ message: 'Entry removed' })
+            return
+          }
+          await flushProgressOutbox(item.userId, new AbortController().signal)
+        }
+        const { error } = await deleteProgressByClientId(
+          item.userId,
+          item.clientId,
+        )
+        if (error) throw new Error(error.message)
+        clearFrozenTotals()
+        setProgressReload((prev) => prev + 1)
+        showToast({ message: 'Entry removed' })
+      } catch (error) {
+        undoneIdsRef.current.delete(item.clientId)
+        if (import.meta.env.DEV) {
+          console.error('undo manual progress failed', error)
+        }
+        showToast({
+          message: "Couldn't undo the entry. It may still be saved.",
+          variant: 'error',
+        })
+      } finally {
+        undoing.delete(item.clientId)
+      }
+    },
+    [setProgressReload, showToast],
+  )
+
+  const createUndo = useCallback(
+    (item: ProgressOutboxItem): ToastAction | undefined =>
+      item.source === 'manual'
+        ? {
+            label: 'Undo',
+            onClick: () => {
+              void undoManualEntry(item)
+            },
+          }
+        : undefined,
+    [undoManualEntry],
+  )
 
   useEffect(() => {
     if (!userId) return
@@ -103,7 +177,7 @@ export const useProgressOutboxSync = (): void => {
     const settleImmediate = (
       result: FlushProgressOutboxResult,
     ): ToastOptions | null => {
-      const toast = pickToast(result, immediateIds)
+      const toast = pickToast(result, immediateIds, createUndo)
       const settled = [...result.synced, ...result.deferred, ...result.failed]
       settled.forEach((item) => immediateIds.delete(item.clientId))
       const present = new Set(
@@ -115,7 +189,16 @@ export const useProgressOutboxSync = (): void => {
       return toast
     }
 
-    const applyResult = (result: FlushProgressOutboxResult): void => {
+    const applyResult = (raw: FlushProgressOutboxResult): void => {
+      const undone = undoneIdsRef.current
+      const keep = (item: ProgressOutboxItem): boolean =>
+        !undone.has(item.clientId)
+      const result: FlushProgressOutboxResult = {
+        ...raw,
+        synced: raw.synced.filter(keep),
+        deferred: raw.deferred.filter(keep),
+        failed: raw.failed.filter(keep),
+      }
       if (result.synced.length > 0) {
         if (touchesPastDay(result.synced)) clearFrozenTotals()
         setProgressReload((prev) => prev + 1)
@@ -142,8 +225,15 @@ export const useProgressOutboxSync = (): void => {
         scheduleRetry(null)
         markProgressOutboxOffline(userId)
         if (immediateIds.size > 0) {
+          const queued = [...immediateIds]
+            .map((id) => readProgressOutboxItem(userId, id))
+            .filter((item): item is ProgressOutboxItem => item !== null)
           immediateIds.clear()
-          showToast({ message: OFFLINE_MESSAGE })
+          const [only] = queued
+          showToast({
+            message: OFFLINE_MESSAGE,
+            action: queued.length === 1 && only ? createUndo(only) : undefined,
+          })
         }
         return
       }
@@ -239,5 +329,5 @@ export const useProgressOutboxSync = (): void => {
       window.removeEventListener('online', forceTrigger)
       document.removeEventListener('visibilitychange', handleVisibilityChange)
     }
-  }, [userId, setProgressReload, showToast])
+  }, [userId, setProgressReload, showToast, createUndo])
 }

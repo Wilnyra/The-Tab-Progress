@@ -16,6 +16,8 @@ import { useToast } from '@/shared/ui/Toast'
 
 const MS_PER_SECOND = 1000
 const SAVE_ERROR_TOAST_MS = 10000
+const MIN_SESSION_SECONDS = 5
+const TOO_SHORT_MESSAGE = 'Under 5 seconds — not saved'
 
 export const useCountProgressState = (): CountProgressValue => {
   const { session } = useAuth()
@@ -66,6 +68,11 @@ export const useCountProgressState = (): CountProgressValue => {
       })
       return
     }
+    if (durationSeconds < MIN_SESSION_SECONDS) {
+      cancelCountTime()
+      showToast({ message: TOO_SHORT_MESSAGE })
+      return
+    }
     const duration = formatSessionDuration(durationSeconds)
     const showSaveError = (): void => {
       showToast({
@@ -93,7 +100,7 @@ export const useCountProgressState = (): CountProgressValue => {
     }
     stopCountTime()
     requestProgressOutboxFlush([item.clientId])
-  }, [userId, stopCountTime, showToast])
+  }, [userId, stopCountTime, cancelCountTime, showToast])
 
   const cancelCount = useCallback((): void => {
     cancelCountTime()

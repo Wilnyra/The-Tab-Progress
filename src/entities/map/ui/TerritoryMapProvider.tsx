@@ -55,6 +55,7 @@ export const TerritoryMapProvider = ({
       action: isMapVisibleRef.current
         ? undefined
         : { label: 'Open map', onClick: handleOpenMap },
+      queue: true,
     })
   }, [available, refetchCount, showToast, handleOpenMap])
 
