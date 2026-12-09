@@ -1,8 +1,11 @@
 export type MapEventKind = 'claim' | 'restore' | 'lose'
 
-export type MapCell = {
+export type MapCoordinates = {
   x: number
   y: number
+}
+
+export type MapCell = MapCoordinates & {
   kind: MapEventKind
   cost: number
   eventId: number

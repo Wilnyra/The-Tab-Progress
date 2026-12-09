@@ -6,10 +6,10 @@ import {
   useRef,
   useState,
 } from 'react'
-import { rpcMapClaim } from '../api/rpcMapClaim'
+import { rpcMapClaim, rpcMapClaimMany } from '../api/rpcMapClaim'
 import { rpcMapOpen } from '../api/rpcMapOpen'
 import { rpcMapUndo } from '../api/rpcMapUndo'
-import type { MapActionResult, MapState } from '../model/types'
+import type { MapActionResult, MapCoordinates, MapState } from '../model/types'
 import { generateTerrain } from './generateTerrain'
 import { mapErrorMessage } from './mapErrorMessage'
 import { progressContext } from '@/entities/progress'
@@ -23,6 +23,7 @@ export type UseTerritoryMapResult = {
   // consumer can tell "the server gave us more credits" from a claim or undo.
   refetchCount: number
   claim: (x: number, y: number) => Promise<MapActionResult>
+  claimMany: (cells: readonly MapCoordinates[]) => Promise<MapActionResult>
   undo: (eventId: number) => Promise<MapActionResult>
   reload: () => void
 }
@@ -130,32 +131,32 @@ export const useTerritoryMap = (): UseTerritoryMapResult => {
     [],
   )
 
-  const claim = useCallback(
-    (x: number, y: number): Promise<MapActionResult> =>
+  const updateMap = useCallback(
+    (request: () => Promise<MapState>): Promise<MapActionResult> =>
       runExclusive(async () => {
         try {
-          const next = await rpcMapClaim(tz, x, y)
+          const next = await request()
           applyState(next)
           return { ok: true, state: next }
         } catch (cause: unknown) {
           return { ok: false, message: mapErrorMessage(cause) }
         }
       }),
-    [runExclusive, applyState, tz],
+    [runExclusive, applyState],
   )
 
+  const claim = useCallback(
+    (x: number, y: number) => updateMap(() => rpcMapClaim(tz, x, y)),
+    [updateMap, tz],
+  )
+  const claimMany = useCallback(
+    (cells: readonly MapCoordinates[]) =>
+      updateMap(() => rpcMapClaimMany(tz, cells)),
+    [updateMap, tz],
+  )
   const undo = useCallback(
-    (eventId: number): Promise<MapActionResult> =>
-      runExclusive(async () => {
-        try {
-          const next = await rpcMapUndo(tz, eventId)
-          applyState(next)
-          return { ok: true, state: next }
-        } catch (cause: unknown) {
-          return { ok: false, message: mapErrorMessage(cause) }
-        }
-      }),
-    [runExclusive, applyState, tz],
+    (eventId: number) => updateMap(() => rpcMapUndo(tz, eventId)),
+    [updateMap, tz],
   )
 
   const reload = useCallback((): void => {
@@ -163,7 +164,16 @@ export const useTerritoryMap = (): UseTerritoryMapResult => {
   }, [])
 
   return useMemo(
-    () => ({ state, isLoading, error, refetchCount, claim, undo, reload }),
-    [state, isLoading, error, refetchCount, claim, undo, reload],
+    () => ({
+      state,
+      isLoading,
+      error,
+      refetchCount,
+      claim,
+      claimMany,
+      undo,
+      reload,
+    }),
+    [state, isLoading, error, refetchCount, claim, claimMany, undo, reload],
   )
 }

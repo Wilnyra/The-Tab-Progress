@@ -1,0 +1,11 @@
+@media (prefers-reduced-motion: no-preference) {
+  .map-selection-frame {
+    animation: map-selection-dashes 650ms linear infinite;
+  }
+}
+
+@keyframes map-selection-dashes {
+  to {
+    stroke-dashoffset: -9;
+  }
+}

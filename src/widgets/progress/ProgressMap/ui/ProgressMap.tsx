@@ -7,17 +7,20 @@ import {
   formatCellCount,
   formatNextCell,
   useTerritoryMapContext,
+  type MapCoordinates,
 } from '@/entities/map'
 import { ClaimBar, useClaimCell } from '@/features/map/ClaimCell'
 import { Button } from '@/shared/ui/Button'
+import { useToast } from '@/shared/ui/Toast'
 
 const EMPTY_INTRO =
   'Your map is empty. Every full hour of progress in a day earns one cell.'
 const EMPTY_CALL = 'Tap any land cell to claim your first territory.'
 
 export const ProgressMap = (): JSX.Element => {
-  const { state, isLoading, error, claim, undo, reload } =
+  const { state, isLoading, error, claim, claimMany, undo, reload } =
     useTerritoryMapContext()
+  const { showToast } = useToast()
   const derived = useMemo(() => deriveMap(state), [state])
   const containerRef = useRef<HTMLDivElement | null>(null)
 
@@ -48,6 +51,18 @@ export const ProgressMap = (): JSX.Element => {
   const handleRetry = useCallback((): void => {
     reload()
   }, [reload])
+
+  const handleClaimMany = async (
+    cells: readonly MapCoordinates[],
+  ): Promise<void> => {
+    const result = await claimMany(cells)
+    if (!result.ok) {
+      showToast({ message: result.message, variant: 'error' })
+      reload()
+      return
+    }
+    showToast({ message: `${formatCellCount(cells.length)} claimed` })
+  }
 
   if (!state) {
     if (error) {
@@ -108,12 +123,15 @@ export const ProgressMap = (): JSX.Element => {
         onSelect={selectCell}
         onMove={moveSelection}
         onConfirm={confirmSelection}
-      />
-
-      <ClaimBar
-        action={action}
-        isSubmitting={isSubmitting}
-        onConfirm={confirmSelection}
+        onClaimMany={handleClaimMany}
+        isClaimingCell={isSubmitting}
+        claimBar={
+          <ClaimBar
+            action={action}
+            isSubmitting={isSubmitting}
+            onConfirm={confirmSelection}
+          />
+        }
       />
 
       <MapLegend />

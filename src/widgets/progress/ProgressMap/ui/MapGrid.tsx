@@ -11,8 +11,17 @@ import {
   type ReactNode,
 } from 'react'
 import { describeCell } from '../lib/describeCell'
-import type { MapDerived } from '@/entities/map'
+import {
+  CELL_PITCH,
+  CELL_RADIUS,
+  CELL_SIZE,
+  getSelectionBounds,
+} from '../lib/mapGridGeometry'
+import { useMapMarquee } from '../lib/useMapMarquee'
+import { MapSelectionPopover } from './MapSelectionPopover'
+import type { MapCoordinates, MapDerived } from '@/entities/map'
 import { cn } from '@/shared/lib/cn'
+import './MapSelection.css'
 
 type MapGridProps = {
   derived: MapDerived
@@ -20,6 +29,9 @@ type MapGridProps = {
   onSelect: (index: number | null) => void
   onMove: (stepX: number, stepY: number) => void
   onConfirm: () => void
+  onClaimMany: (cells: readonly MapCoordinates[]) => Promise<void>
+  isClaimingCell: boolean
+  claimBar: ReactNode
 }
 
 type TooltipPosition = {
@@ -27,9 +39,6 @@ type TooltipPosition = {
   top: number
 }
 
-const CELL_SIZE = 20
-const CELL_PITCH = 21
-const CELL_RADIUS = 3
 const MARKER_SIZE = 6
 // Breathing room inside the viewBox so the selection ring is never clipped.
 const VIEW_PAD = 2
@@ -67,21 +76,118 @@ export const MapGrid = ({
   onSelect,
   onMove,
   onConfirm,
+  onClaimMany,
+  isClaimingCell,
+  claimBar,
 }: MapGridProps): JSX.Element => {
-  const { width, height, terrain, owned, lost } = derived
+  const { width, height, terrain, owned, lost, ownedCosts, costs, available } =
+    derived
   const svgRef = useRef<SVGSVGElement | null>(null)
-  // A touch tap already picked the cell in `pointerdown`; the click that
-  // follows must not toggle it straight back off.
+  const regionRef = useRef<HTMLDivElement | null>(null)
+  const groupRef = useRef<HTMLDivElement | null>(null)
+  const frameRef = useRef<SVGRectElement | null>(null)
+  const popoverRef = useRef<HTMLDivElement | null>(null)
+  const batchPendingRef = useRef(false)
+  const [isClaimingMany, setIsClaimingMany] = useState(false)
+  // Touch taps and mouse drags already handle the gesture before click.
   const handledByPointerRef = useRef(false)
   const [hoverIndex, setHoverIndex] = useState<number | null>(null)
   const [tooltip, setTooltip] = useState<TooltipPosition | null>(null)
 
-  const activeIndex = hoverIndex ?? selectedIndex
+  const {
+    selection,
+    clear: clearMarquee,
+    start: startMarquee,
+    move: moveMarquee,
+    finish: finishMarquee,
+    cancel: cancelMarquee,
+  } = useMapMarquee(svgRef, () => {
+    handledByPointerRef.current = true
+    setHoverIndex(null)
+    onSelect(null)
+  })
+
+  const activeIndex = selection ? null : (hoverIndex ?? selectedIndex)
   const activeLabel =
     activeIndex === null ? '' : describeCell(derived, activeIndex)
 
   const viewWidth = width * CELL_PITCH - 1 + VIEW_PAD * 2
   const viewHeight = height * CELL_PITCH - 1 + VIEW_PAD * 2
+
+  const { firstColumn, lastColumn, firstRow, lastRow } = getSelectionBounds(
+    selection?.area ?? null,
+    width,
+    height,
+  )
+  const { outlines, ownedCount, spent, claimable, claimCost } = useMemo(() => {
+    const outlines: ReactNode[] = []
+    const claimable: MapCoordinates[] = []
+    let claimCost = 0
+    let ownedCount = 0
+    let spent = 0
+    for (let y = firstRow; y <= lastRow; y += 1) {
+      for (let x = firstColumn; x <= lastColumn; x += 1) {
+        const index = y * width + x
+        const spentOnCell = ownedCosts.get(index)
+        if (spentOnCell !== undefined) {
+          ownedCount += 1
+          spent += spentOnCell
+        } else if (costs[index] > 0) {
+          claimable.push({ x, y })
+          claimCost += costs[index]
+        }
+        outlines.push(
+          <rect
+            key={index}
+            x={x * CELL_PITCH}
+            y={y * CELL_PITCH}
+            width={CELL_SIZE}
+            height={CELL_SIZE}
+            rx={CELL_RADIUS}
+            strokeWidth={1.5}
+            className="fill-primary/10 stroke-primary/40"
+          />,
+        )
+      }
+    }
+    return { outlines, ownedCount, spent, claimable, claimCost }
+  }, [firstColumn, lastColumn, firstRow, lastRow, width, ownedCosts, costs])
+
+  const claimSelected = async (): Promise<void> => {
+    if (
+      batchPendingRef.current ||
+      isClaimingCell ||
+      !claimable.length ||
+      claimCost > available
+    )
+      return
+    batchPendingRef.current = true
+    setIsClaimingMany(true)
+    try {
+      await onClaimMany(claimable)
+    } finally {
+      batchPendingRef.current = false
+      setIsClaimingMany(false)
+    }
+  }
+
+  const hasSelection = selection !== null
+  useEffect(() => {
+    if (!hasSelection) return
+    const handleOutsidePointer = (event: globalThis.PointerEvent): void => {
+      if (
+        event.target instanceof Node &&
+        !regionRef.current?.contains(event.target) &&
+        !popoverRef.current?.contains(event.target)
+      ) {
+        clearMarquee()
+      }
+    }
+    document.addEventListener('pointerdown', handleOutsidePointer)
+    return () => {
+      document.removeEventListener('pointerdown', handleOutsidePointer)
+    }
+  }, [hasSelection, clearMarquee])
 
   const cells = useMemo((): ReactNode[] => {
     const nodes: ReactNode[] = []
@@ -183,19 +289,20 @@ export const MapGrid = ({
     [viewWidth, viewHeight, width, height],
   )
 
-  const handlePointerDown = useCallback(
-    (event: PointerEvent<HTMLDivElement>): void => {
-      handledByPointerRef.current = false
-      if (event.pointerType === 'mouse') return
-      // No `preventDefault`: the page must still scroll from a drag that
-      // starts on the grid.
-      const index = findNearestIndex(event.clientX, event.clientY)
-      if (index === null) return
-      handledByPointerRef.current = true
-      onSelect(index === selectedIndex ? null : index)
-    },
-    [findNearestIndex, onSelect, selectedIndex],
-  )
+  const handlePointerDown = (event: PointerEvent<HTMLDivElement>): void => {
+    if (batchPendingRef.current) return
+    handledByPointerRef.current = false
+    if (event.pointerType === 'mouse') {
+      startMarquee(event)
+      return
+    }
+    clearMarquee()
+    // Let touch scroll the page when a gesture starts on the grid.
+    const index = findNearestIndex(event.clientX, event.clientY)
+    if (index === null) return
+    handledByPointerRef.current = true
+    onSelect(index === selectedIndex ? null : index)
+  }
 
   const handlePointerOver = useCallback(
     (event: PointerEvent<HTMLDivElement>): void => {
@@ -214,10 +321,12 @@ export const MapGrid = ({
 
   const handleClick = useCallback(
     (event: MouseEvent<HTMLDivElement>): void => {
+      if (batchPendingRef.current) return
       if (handledByPointerRef.current) {
         handledByPointerRef.current = false
         return
       }
+      clearMarquee()
       const index = readCellIndex(event.target)
       if (index === null) {
         onSelect(null)
@@ -225,26 +334,29 @@ export const MapGrid = ({
       }
       onSelect(index === selectedIndex ? null : index)
     },
-    [onSelect, selectedIndex],
+    [clearMarquee, onSelect, selectedIndex],
   )
 
   const handleKeyDown = useCallback(
     (event: KeyboardEvent<HTMLDivElement>): void => {
       if (event.key === 'Escape') {
+        clearMarquee()
         onSelect(null)
         return
       }
+      if (batchPendingRef.current) return
       if (event.key === 'Enter' || event.key === ' ') {
         event.preventDefault()
-        onConfirm()
+        if (!hasSelection) onConfirm()
         return
       }
       const step = KEY_STEPS[event.key]
       if (!step) return
       event.preventDefault()
+      clearMarquee()
       onMove(step[0], step[1])
     },
-    [onSelect, onConfirm, onMove],
+    [clearMarquee, hasSelection, onSelect, onConfirm, onMove],
   )
 
   const handleBlur = useCallback((): void => {
@@ -255,20 +367,34 @@ export const MapGrid = ({
     selectedIndex === null ? 0 : (selectedIndex % width) * CELL_PITCH
   const selectionY =
     selectedIndex === null ? 0 : Math.floor(selectedIndex / width) * CELL_PITCH
+  const frame =
+    selection && outlines.length
+      ? {
+          left: firstColumn * CELL_PITCH,
+          right: lastColumn * CELL_PITCH + CELL_SIZE,
+          top: firstRow * CELL_PITCH,
+          bottom: lastRow * CELL_PITCH + CELL_SIZE,
+        }
+      : selection?.area
 
   return (
-    <div className="space-y-2">
+    <div ref={regionRef} className="space-y-2">
       <div
+        ref={groupRef}
         role="group"
         tabIndex={0}
         aria-label="Territory map. Arrow keys move the selection, Enter claims the selected cell."
         className={cn(
           // The square grows with the card, but never past the viewport
           // height — a map taller than the screen is not "fully visible".
-          'mx-auto w-full max-w-[70vh] rounded-md border p-1',
+          'mx-auto w-full max-w-[70vh] select-none rounded-md border p-1',
           'outline-none focus-visible:ring-2 focus-visible:ring-ring',
         )}
         onPointerDown={handlePointerDown}
+        onPointerMove={moveMarquee}
+        onPointerUp={finishMarquee}
+        onPointerCancel={cancelMarquee}
+        onLostPointerCapture={cancelMarquee}
         onPointerOver={handlePointerOver}
         onPointerLeave={handlePointerLeave}
         onClick={handleClick}
@@ -284,6 +410,23 @@ export const MapGrid = ({
           className="block aspect-square w-full"
         >
           {cells}
+          <g className="pointer-events-none" aria-hidden="true">
+            {outlines}
+            {frame ? (
+              <rect
+                ref={frameRef}
+                x={frame.left}
+                y={frame.top}
+                width={Math.max(1, frame.right - frame.left)}
+                height={Math.max(1, frame.bottom - frame.top)}
+                rx={CELL_RADIUS}
+                vectorEffect="non-scaling-stroke"
+                strokeWidth={2}
+                strokeDasharray="5 4"
+                className="map-selection-frame fill-primary/5 stroke-primary"
+              />
+            ) : null}
+          </g>
           {selectedIndex === null ? null : (
             <rect
               x={selectionX - 1}
@@ -297,6 +440,41 @@ export const MapGrid = ({
           )}
         </svg>
       </div>
+
+      {selection && frame ? (
+        <MapSelectionPopover
+          anchorRef={frameRef}
+          popoverRef={popoverRef}
+          area={frame}
+          dragging={selection.dragging}
+          count={outlines.length}
+          ownedCount={ownedCount}
+          spent={spent}
+          claimCount={claimable.length}
+          claimCost={claimCost}
+          available={available}
+          claiming={isClaimingMany}
+          claimDisabled={isClaimingMany || isClaimingCell}
+          onClaim={claimSelected}
+          onClear={() => {
+            clearMarquee()
+            groupRef.current?.focus({ preventScroll: true })
+          }}
+        />
+      ) : null}
+
+      {/* Keep the grid in place until the captured drag ends. */}
+      {!selection || selection.reserveSpace ? (
+        <div
+          aria-hidden={selection?.dragging}
+          className={cn('space-y-2', selection?.dragging && 'invisible')}
+        >
+          <p className="mx-auto hidden min-h-7 max-w-[70vh] items-center text-xs text-muted-foreground [@media(any-pointer:fine)]:flex">
+            Drag with the mouse to count cells.
+          </p>
+          {claimBar}
+        </div>
+      ) : null}
 
       {activeLabel && tooltip ? (
         <div
