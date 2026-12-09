@@ -8,6 +8,7 @@ export type MapDerived = {
   owned: ReadonlySet<number>
   lost: ReadonlySet<number>
   costs: readonly number[]
+  ownedCosts: ReadonlyMap<number, number>
   lostAt: ReadonlyMap<number, string>
   ownedAt: ReadonlyMap<number, string>
   available: number
@@ -23,6 +24,7 @@ const EMPTY_DERIVED: MapDerived = {
   owned: EMPTY_SET,
   lost: EMPTY_SET,
   costs: [],
+  ownedCosts: new Map<number, number>(),
   lostAt: EMPTY_MAP,
   ownedAt: EMPTY_MAP,
   available: 0,
@@ -44,12 +46,14 @@ export const deriveMap = (state: MapState | null): MapDerived => {
   const lost = new Set<number>()
   const lostAt = new Map<number, string>()
   const ownedAt = new Map<number, string>()
+  const ownedCosts = new Map<number, number>()
 
   for (const cell of cells) {
     const index = cell.y * width + cell.x
     if (cell.kind === 'lose') {
       owned.delete(index)
       ownedAt.delete(index)
+      ownedCosts.delete(index)
       lost.add(index)
       lostAt.set(index, cell.createdAt)
       continue
@@ -58,6 +62,7 @@ export const deriveMap = (state: MapState | null): MapDerived => {
     lostAt.delete(index)
     owned.add(index)
     ownedAt.set(index, cell.createdAt)
+    ownedCosts.set(index, cell.cost)
   }
 
   const costs = Array.from(terrain, cellCost)
@@ -68,6 +73,7 @@ export const deriveMap = (state: MapState | null): MapDerived => {
     owned,
     lost,
     costs,
+    ownedCosts,
     lostAt,
     ownedAt,
     available: credits.available,
