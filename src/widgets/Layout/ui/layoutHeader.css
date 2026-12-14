@@ -1,0 +1,13 @@
+html {
+  container: page-scroll / scroll-state;
+}
+
+.layout-header {
+  transition: translate 180ms ease-out;
+}
+
+@container page-scroll scroll-state(scrolled: block-end) and scroll-state(scrollable: block-start) {
+  .layout-header:not(:has(:focus-visible, [aria-expanded='true'])) {
+    translate: 0 calc(-100% - 6px);
+  }
+}

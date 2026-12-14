@@ -15,6 +15,7 @@ import {
   DropdownMenuItem,
   DropdownMenuTrigger,
 } from '@/shared/ui/DropdownMenu'
+import './layoutHeader.css'
 
 const MENU_ITEM_CLASS = 'min-h-11 cursor-pointer gap-2 sm:min-h-8'
 
@@ -43,7 +44,7 @@ export const LayoutHeader = (): JSX.Element => {
   }
 
   return (
-    <header className="sticky top-0 z-40 flex h-12 items-center justify-between border-b bg-card px-3 text-foreground shadow sm:rounded-b-xl sm:border-x">
+    <header className="layout-header sticky top-0 z-40 flex h-12 items-center justify-between border-b bg-card px-3 text-foreground shadow sm:rounded-b-xl sm:border-x">
       <div className="flex items-center gap-2">
         <div
           className="overflow-hidden transition-all duration-300 ease-in-out"
