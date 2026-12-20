@@ -16,6 +16,50 @@ interface ExportData {
   }
 }
 
+const PAGE_SIZE = 1000
+
+const fetchAllRows = async <T extends { id: string }>(
+  table: 'progress' | 'photos' | 'todo',
+  userId: string,
+): Promise<T[]> => {
+  const rows: T[] = []
+  let total: number | undefined
+
+  while (total === undefined || rows.length < total) {
+    const query = supabase
+      .from(table)
+      .select('*', { count: 'exact' })
+      .eq('user_id', userId)
+
+    // Break timestamp ties consistently across page boundaries.
+    if (table === 'progress') query.order('created_at')
+
+    const { data, count, error } = await query
+      .order('id')
+      .range(rows.length, rows.length + PAGE_SIZE - 1)
+
+    if (error) {
+      throw new Error(`Failed to fetch ${table} data: ${error.message}`)
+    }
+
+    if (count === null || !data || (!data.length && count > 0)) {
+      throw new Error(`Incomplete ${table} data. Please retry the export.`)
+    }
+
+    total ??= count
+    rows.push(...(data as T[]))
+    if (count !== total || rows.length > total) {
+      throw new Error('Data changed during export. Please try again.')
+    }
+  }
+
+  if (new Set(rows.map(row => row.id)).size !== total) {
+    throw new Error('Data changed during export. Please try again.')
+  }
+
+  return rows
+}
+
 export const exportAllData = async (): Promise<ExportData> => {
   const {
     data: { user },
@@ -25,23 +69,11 @@ export const exportAllData = async (): Promise<ExportData> => {
     throw new Error('User not authenticated')
   }
 
-  const [progressResult, photosResult, todosResult] = await Promise.all([
-    supabase.from('progress').select('*').order('created_at', { ascending: true }),
-    supabase.from('photos').select('*').order('id', { ascending: true }),
-    supabase.from('todo').select('*').order('id', { ascending: true }),
+  const [progress, photos, todos] = await Promise.all([
+    fetchAllRows<ProgressData>('progress', user.id),
+    fetchAllRows<PhotoData>('photos', user.id),
+    fetchAllRows<TodoData>('todo', user.id),
   ])
-
-  if (progressResult.error) {
-    throw new Error(`Failed to fetch progress data: ${progressResult.error.message}`)
-  }
-
-  if (photosResult.error) {
-    throw new Error(`Failed to fetch photos data: ${photosResult.error.message}`)
-  }
-
-  if (todosResult.error) {
-    throw new Error(`Failed to fetch todos data: ${todosResult.error.message}`)
-  }
 
   const exportData: ExportData = {
     exportedAt: new Date().toISOString(),
@@ -49,11 +81,7 @@ export const exportAllData = async (): Promise<ExportData> => {
       id: user.id,
       email: user.email,
     },
-    data: {
-      progress: progressResult.data as ProgressData[],
-      photos: photosResult.data as PhotoData[],
-      todos: todosResult.data as TodoData[],
-    },
+    data: { progress, photos, todos },
   }
 
   return exportData
